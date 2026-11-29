@@ -87,7 +87,7 @@ static void test_txn_state_machine(void)
                    "txn_begin before init should fail");
     TEST_ASSERT_EQ(heapstore_ERR_NOT_INITIALIZED, heapstore_txn_commit(),
                    "txn_commit before init should fail");
-    TEST_ASSERT_EQ(heapstore_ERR_NOT_INITIALIZED, heapstore_txn_rollback(),
+    TEST_ASSERT_EQ(heapstore_ERR_NOT_INITIALIZED, heapstore_txn_abort(),
                    "txn_rollback before init should fail");
     TEST_ASSERT_EQ(heapstore_ERR_INVALID_PARAM, heapstore_backup(NULL),
                    "backup with NULL path should fail");
@@ -99,7 +99,7 @@ static void test_txn_state_machine(void)
     /* 未 begin 时 commit/rollback 必须失败。 */
     TEST_ASSERT_EQ(heapstore_ERR_TXN_NOT_ACTIVE, heapstore_txn_commit(),
                    "txn_commit without begin should fail");
-    TEST_ASSERT_EQ(heapstore_ERR_TXN_NOT_ACTIVE, heapstore_txn_rollback(),
+    TEST_ASSERT_EQ(heapstore_ERR_TXN_NOT_ACTIVE, heapstore_txn_abort(),
                    "txn_rollback without begin should fail");
 
     /* 重复 begin 必须失败。 */
@@ -112,7 +112,7 @@ static void test_txn_state_machine(void)
     fill_session(&rolled_back, "d21_rb_session");
     TEST_ASSERT_EQ(heapstore_SUCCESS, heapstore_registry_add_session(&rolled_back),
                    "add_session inside transaction should succeed");
-    TEST_ASSERT_EQ(heapstore_SUCCESS, heapstore_txn_rollback(),
+    TEST_ASSERT_EQ(heapstore_SUCCESS, heapstore_txn_abort(),
                    "txn_rollback should succeed");
 
     heapstore_session_record_t fetched;

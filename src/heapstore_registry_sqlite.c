@@ -334,7 +334,7 @@ heapstore_error_t heapstore_txn_commit(void)
     return heapstore_SUCCESS;
 }
 
-heapstore_error_t heapstore_txn_rollback(void)
+heapstore_error_t heapstore_txn_abort(void)
 {
     if (!s_registry.initialized || !s_registry.db) {
         return heapstore_ERR_NOT_INITIALIZED;
@@ -461,7 +461,7 @@ heapstore_error_t heapstore_txn_commit(void)
     return heapstore_ERR_NOT_SUPPORTED;
 }
 
-heapstore_error_t heapstore_txn_rollback(void)
+heapstore_error_t heapstore_txn_abort(void)
 {
     return heapstore_ERR_NOT_SUPPORTED;
 }

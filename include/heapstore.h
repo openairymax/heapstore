@@ -349,7 +349,7 @@ heapstore_error_t heapstore_flush(void);
   * Issues SQLite BEGIN IMMEDIATE on the registry database. While the
   * transaction is open, subsequent registry write calls (for example
   * heapstore_registry_add_session()) participate in it until
-  * heapstore_txn_commit() or heapstore_txn_rollback() is called.
+  * heapstore_txn_commit() or heapstore_txn_abort() is called.
   *
   * @return heapstore_error_t Error code
   *         - heapstore_SUCCESS: transaction opened
@@ -407,7 +407,7 @@ heapstore_error_t heapstore_txn_commit(void);
   * @note Added in v0.1.21 (review item D-21: transaction/replication).
   * @since v0.1.21
  */
-heapstore_error_t heapstore_txn_rollback(void);
+heapstore_error_t heapstore_txn_abort(void);
 
 /**
   * @brief Back up the initialized SQLite databases into another root
