@@ -31,6 +31,13 @@ typedef struct {
 struct heapstore_registry_iter {
     registry_node_t *current;
     int type;
+    /* 非 SQLite 后端也必须应用过滤谓词，不能返回未过滤全集。 */
+    int has_type;
+    int has_status;
+    size_t type_off;
+    size_t status_off;
+    char filter_type[64];
+    char filter_status[32];
 };
 
 static registry_db_t s_registry = {0};
@@ -69,16 +76,20 @@ typedef struct {
     size_t *count;
     size_t id_off;
     size_t rec_size;
+    size_t type_off;
+    size_t status_off;
     int type;
 } reg_domain_t;
 
 static const reg_domain_t s_domains[] = {
     {&s_registry.agents, &s_registry.agent_count, offsetof(heapstore_agent_record_t, id),
-     sizeof(heapstore_agent_record_t), 0},
+     sizeof(heapstore_agent_record_t), offsetof(heapstore_agent_record_t, type),
+     offsetof(heapstore_agent_record_t, status), 0},
     {&s_registry.skills, &s_registry.skill_count, offsetof(heapstore_skill_record_t, id),
-     sizeof(heapstore_skill_record_t), 1},
+     sizeof(heapstore_skill_record_t), SIZE_MAX, SIZE_MAX, 1},
     {&s_registry.sessions, &s_registry.session_count, offsetof(heapstore_session_record_t, id),
-     sizeof(heapstore_session_record_t), 2},
+     sizeof(heapstore_session_record_t), SIZE_MAX,
+     offsetof(heapstore_session_record_t, status), 2},
 };
 
 static heapstore_error_t reg_add(const reg_domain_t *d, const void *record)
@@ -153,7 +164,23 @@ static heapstore_error_t reg_delete(const reg_domain_t *d, const char *id)
     return heapstore_ERR_NOT_FOUND;
 }
 
-static heapstore_error_t reg_query(const reg_domain_t *d, heapstore_registry_iter_t **iter)
+static void copy_filter_text(char *dst, size_t cap, const char *src)
+{
+    if (!src || cap == 0) {
+        if (cap > 0)
+            dst[0] = '\0';
+        return;
+    }
+    size_t n = strlen(src);
+    if (n >= cap)
+        n = cap - 1;
+    __builtin_memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+static heapstore_error_t reg_query(const reg_domain_t *d, const char *filter_type,
+                                   const char *filter_status,
+                                   heapstore_registry_iter_t **iter)
 {
     if (!iter)
         return heapstore_ERR_INVALID_PARAM;
@@ -164,6 +191,12 @@ static heapstore_error_t reg_query(const reg_domain_t *d, heapstore_registry_ite
         return heapstore_ERR_OUT_OF_MEMORY;
     it->current = *d->head;
     it->type = d->type;
+    it->type_off = d->type_off;
+    it->status_off = d->status_off;
+    it->has_type = (filter_type != NULL && d->type_off != SIZE_MAX);
+    it->has_status = (filter_status != NULL && d->status_off != SIZE_MAX);
+    copy_filter_text(it->filter_type, sizeof(it->filter_type), filter_type);
+    copy_filter_text(it->filter_status, sizeof(it->filter_status), filter_status);
     *iter = it;
     return heapstore_SUCCESS;
 }
@@ -223,9 +256,7 @@ heapstore_error_t heapstore_registry_query_agents(const char *filter_type,
                                                   const char *filter_status,
                                                   heapstore_registry_iter_t **iter)
 {
-    (void)filter_type;
-    (void)filter_status;
-    return reg_query(&s_domains[0], iter);
+    return reg_query(&s_domains[0], filter_type, filter_status, iter);
 }
 
 heapstore_error_t heapstore_registry_add_skill(const heapstore_skill_record_t *record)
@@ -245,7 +276,7 @@ heapstore_error_t heapstore_registry_delete_skill(const char *id)
 
 heapstore_error_t heapstore_registry_query_skills(heapstore_registry_iter_t **iter)
 {
-    return reg_query(&s_domains[1], iter);
+    return reg_query(&s_domains[1], NULL, NULL, iter);
 }
 
 heapstore_error_t heapstore_registry_add_session(const heapstore_session_record_t *record)
@@ -271,19 +302,28 @@ heapstore_error_t heapstore_registry_delete_session(const char *id)
 heapstore_error_t heapstore_registry_query_sessions(const char *filter_status,
                                                     heapstore_registry_iter_t **iter)
 {
-    (void)filter_status;
-    return reg_query(&s_domains[2], iter);
+    return reg_query(&s_domains[2], NULL, filter_status, iter);
 }
 
 heapstore_error_t heapstore_registry_iter_next(heapstore_registry_iter_t *iter, void *record)
 {
     if (!iter || !record)
         return heapstore_ERR_INVALID_PARAM;
-    if (!iter->current)
-        return heapstore_ERR_NOT_FOUND;
-    __builtin_memcpy(record, iter->current->data, iter->current->data_size);
-    iter->current = iter->current->next;
-    return heapstore_SUCCESS;
+
+    while (iter->current) {
+        registry_node_t *node = iter->current;
+        iter->current = node->next;
+        const char *data = (const char *)node->data;
+        if (iter->has_type &&
+            strcmp(data + iter->type_off, iter->filter_type) != 0)
+            continue;
+        if (iter->has_status &&
+            strcmp(data + iter->status_off, iter->filter_status) != 0)
+            continue;
+        __builtin_memcpy(record, node->data, node->data_size);
+        return heapstore_SUCCESS;
+    }
+    return heapstore_ERR_NOT_FOUND;
 }
 
 void heapstore_registry_iter_destroy(heapstore_registry_iter_t *iter)
