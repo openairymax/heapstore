@@ -173,8 +173,24 @@ airy_err_t heapstore_syscall_session_save(const char *session_id, const char *me
     record.ttl_seconds = 0;
     AIRY_STRNCPY_TERM(record.status, "active", sizeof(record.status));
 
+    /* O-30: 会话落库走显式事务，真实消费 txn_begin/commit/abort，
+     * 保证注册表写入与日志刷新的原子性。 */
+    heapstore_error_t txn_err = heapstore_txn_begin();
+    if (txn_err != heapstore_SUCCESS) {
+        return AIRY_EIO;
+    }
+
     heapstore_error_t err = heapstore_registry_add_session(&record);
-    return (err == heapstore_SUCCESS) ? AIRY_SUCCESS : AIRY_EIO;
+    if (err != heapstore_SUCCESS) {
+        (void)heapstore_txn_abort();
+        return AIRY_EIO;
+    }
+
+    if (heapstore_txn_commit() != heapstore_SUCCESS) {
+        (void)heapstore_txn_abort();
+        return AIRY_EIO;
+    }
+    return AIRY_SUCCESS;
 }
 
 airy_err_t heapstore_syscall_session_delete(const char *session_id)
