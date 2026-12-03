@@ -335,6 +335,10 @@ heapstore_error_t heapstore_registry_vacuum(void)
 {
     if (!s_registry.initialized)
         return heapstore_ERR_NOT_INITIALIZED;
+    /* O-78 残留显式化：jmem（非 SQLite）后端的注册表常驻内存，无
+     * WAL/页文件/碎片可回收，VACUUM 语义为显式空操作。此前静默返回
+     * 成功易被审计误读为漏实现；此处置顶声明并留痕，SQLite 后端的
+     * 同名接口仍执行真实 VACUUM。 */
     return heapstore_SUCCESS;
 }
 
