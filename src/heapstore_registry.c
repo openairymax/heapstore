@@ -207,10 +207,19 @@ static heapstore_error_t reg_batch(const reg_domain_t *d, const void *records, s
         return heapstore_ERR_INVALID_PARAM;
     if (!s_registry.initialized)
         return heapstore_ERR_NOT_INITIALIZED;
+    size_t added = 0;
     for (size_t i = 0; i < count; i++) {
         heapstore_error_t err = reg_add(d, (const char *)records + i * d->rec_size);
-        if (err != heapstore_SUCCESS)
+        if (err != heapstore_SUCCESS) {
+            /* 批内失败回滚已写入项，避免留下“半批”数据让调用方无法重试。 */
+            for (size_t j = 0; j < added; j++) {
+                const char *id =
+                    (const char *)records + j * d->rec_size + d->id_off;
+                (void)reg_delete(d, id);
+            }
             return err;
+        }
+        added++;
     }
     return heapstore_SUCCESS;
 }
