@@ -27,7 +27,8 @@
 static int hs_sync_file(const char *path)
 {
 #if defined(_WIN32)
-    HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+    /* FlushFileBuffers 要求句柄具有写权限，GENERIC_READ 下会失败。 */
+    HANDLE h = CreateFileA(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
                            OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) {
         return -1;
@@ -472,6 +473,13 @@ heapstore_error_t heapstore_backup(const char *dst_root_path)
 
     airy_mtx_lock(&s_registry.lock);
 
+    /* 显式事务中的连接做在线备份会读到未提交状态或持续 BUSY：
+     * 在锁内直接拒绝，要求调用方先提交/回滚。 */
+    if (s_registry.txn_active) {
+        airy_mtx_unlock(&s_registry.lock);
+        return heapstore_ERR_INVALID_PARAM;
+    }
+
     /* 清理上次异常遗留的临时文件，确保备份从空库开始。 */
     remove(tmp_path);
 
@@ -511,14 +519,19 @@ heapstore_error_t heapstore_backup(const char *dst_root_path)
         result = heapstore_ERR_DB_QUERY_FAILED;
     }
 
-    airy_mtx_unlock(&s_registry.lock);
-
     if (result == heapstore_SUCCESS) {
-        /* 先确保临时库内容落盘，再原子替换，最后同步目录项。 */
+        /* 先确保临时库内容落盘，再原子替换，最后同步目录项。
+         * 同步与替换仍持锁：并发备份共用同一 tmp 路径，锁外替换会互相覆盖。 */
         if (hs_sync_file(tmp_path) != 0 || hs_replace_file(tmp_path, dst_path) != 0) {
             result = heapstore_ERR_DB_QUERY_FAILED;
         } else {
             hs_sync_dir(dst_dir);
+            /* 旧备份可能是 WAL 模式，残留的 -wal/-shm 会被误重放到新文件上。 */
+            char side[heapstore_MAX_PATH_LEN];
+            if (snprintf(side, sizeof(side), "%s-wal", dst_path) < (int)sizeof(side))
+                remove(side);
+            if (snprintf(side, sizeof(side), "%s-shm", dst_path) < (int)sizeof(side))
+                remove(side);
         }
     }
 
@@ -526,6 +539,8 @@ heapstore_error_t heapstore_backup(const char *dst_root_path)
         /* 只清理临时文件：目标路径可能仍是上一份有效备份，不能误删。 */
         remove(tmp_path);
     }
+
+    airy_mtx_unlock(&s_registry.lock);
     return result;
 }
 
