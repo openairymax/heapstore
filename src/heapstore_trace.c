@@ -447,7 +447,10 @@ heapstore_error_t heapstore_trace_export_to_json(char **out_json, bool include_e
         return (*out_json != NULL) ? heapstore_SUCCESS : heapstore_ERR_OUT_OF_MEMORY;
     }
 
-    size_t estimated_size = s_span_count * 512 + 64;
+    /* 每个 span 的固定字段上限约 700 字节（含转义后的 name[256]），512 不足
+     * 以保证不发生截断；按 1024 预留，避免 pos 越过容量后 estimated_size -
+     * pos 下溢。 */
+    size_t estimated_size = s_span_count * 1024 + 64;
     if (include_events)
         estimated_size += s_span_count * 256;
     char *json_buffer = (char *)AIRY_MALLOC(estimated_size);
@@ -465,7 +468,8 @@ heapstore_error_t heapstore_trace_export_to_json(char **out_json, bool include_e
         char escaped_name[256];
         size_t name_idx = 0;
         for (size_t j = 0;
-             span->name[j] && j < sizeof(span->name) - 1 && name_idx < sizeof(escaped_name) - 1;
+             span->name[j] && j < sizeof(span->name) - 1 &&
+             name_idx + 2 < sizeof(escaped_name);
              j++) {
             if (span->name[j] == '"' || span->name[j] == '\\') {
                 escaped_name[name_idx++] = '\\';
@@ -491,6 +495,11 @@ heapstore_error_t heapstore_trace_export_to_json(char **out_json, bool include_e
                         (unsigned long long)span->end_time_ns, span->status, span->attribute_count,
                         include_events ? ",\n    \"events\": []" : "",
                         (i < s_span_count - 1) ? "," : "");
+
+        /* 防御性钳位：即使未来字段上限变化导致截断，也不让 pos 越过缓冲区
+         * 而使后续 estimated_size - pos 下溢。 */
+        if (pos >= estimated_size)
+            pos = estimated_size - 1;
 
         if (pos >= estimated_size - 512) {
             estimated_size *= 2;
