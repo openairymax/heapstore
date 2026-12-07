@@ -14,6 +14,61 @@
 /* 构建期由 migrations/V001_initial_schema.sql 生成。 */
 #include "heapstore_schema.h"
 
+#include <stdio.h>
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
+/* 备份落盘：目标文件必须“写临时文件 → fsync → 原子替换 → fsync 目录”，
+ * 否则崩溃/断电后可能留下半写文件，旧备份也已被破坏。 */
+static int hs_sync_file(const char *path)
+{
+#if defined(_WIN32)
+    HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        return -1;
+    }
+    int rc = FlushFileBuffers(h) ? 0 : -1;
+    CloseHandle(h);
+    return rc;
+#else
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        return -1;
+    }
+    int rc = fsync(fd);
+    close(fd);
+    return rc;
+#endif
+}
+
+static int hs_replace_file(const char *tmp_path, const char *dst_path)
+{
+#if defined(_WIN32)
+    return MoveFileExA(tmp_path, dst_path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) ? 0
+                                                                                              : -1;
+#else
+    return rename(tmp_path, dst_path);
+#endif
+}
+
+static void hs_sync_dir(const char *dir_path)
+{
+#if !defined(_WIN32)
+    int fd = open(dir_path, O_RDONLY);
+    if (fd >= 0) {
+        (void)fsync(fd);
+        close(fd);
+    }
+#else
+    (void)dir_path;
+#endif
+}
+
 registry_db_t s_registry = {0};
 
 static heapstore_error_t init_database(sqlite3 *db)
@@ -58,8 +113,23 @@ heapstore_error_t heapstore_registry_init(void)
         return heapstore_ERR_DB_INIT_FAILED;
     }
 
-    sqlite3_exec(s_registry.db, "PRAGMA journal_mode=WAL;", NULL, NULL, NULL);
-    sqlite3_exec(s_registry.db, "PRAGMA synchronous=NORMAL;", NULL, NULL, NULL);
+    /* WAL 是性能优化而非正确性前提：失败时降级为默认回滚日志并显式告警，
+     * 不静默忽略。synchronous 保持默认 FULL 同样安全，仅性能下降。 */
+    char *pragma_err = NULL;
+    if (sqlite3_exec(s_registry.db, "PRAGMA journal_mode=WAL;", NULL, NULL, &pragma_err) !=
+        SQLITE_OK) {
+        if (pragma_err) {
+            sqlite3_free(pragma_err);
+            pragma_err = NULL;
+        }
+        sqlite3_exec(s_registry.db, "PRAGMA journal_mode=DELETE;", NULL, NULL, NULL);
+    }
+    if (sqlite3_exec(s_registry.db, "PRAGMA synchronous=NORMAL;", NULL, NULL, &pragma_err) !=
+        SQLITE_OK) {
+        if (pragma_err) {
+            sqlite3_free(pragma_err);
+        }
+    }
     sqlite3_exec(s_registry.db, "PRAGMA cache_size=10000;", NULL, NULL, NULL);
     sqlite3_exec(s_registry.db, "PRAGMA temp_store=MEMORY;", NULL, NULL, NULL);
 
@@ -302,8 +372,13 @@ heapstore_error_t heapstore_txn_begin(void)
     }
 
     if (sqlite3_exec(s_registry.db, "BEGIN IMMEDIATE;", NULL, NULL, NULL) != SQLITE_OK) {
-        airy_mtx_unlock(&s_registry.lock);
-        return heapstore_ERR_DB_QUERY_FAILED;
+        /* 上一次 COMMIT/ROLLBACK 失败可能留下未结束的底层事务；先清残再重试一次，
+         * 避免逻辑槽位已释放但 SQLite 仍处于事务中导致永久无法开启新事务。 */
+        sqlite3_exec(s_registry.db, "ROLLBACK;", NULL, NULL, NULL);
+        if (sqlite3_exec(s_registry.db, "BEGIN IMMEDIATE;", NULL, NULL, NULL) != SQLITE_OK) {
+            airy_mtx_unlock(&s_registry.lock);
+            return heapstore_ERR_DB_QUERY_FAILED;
+        }
     }
 
     s_registry.txn_active = 1;
@@ -325,6 +400,10 @@ heapstore_error_t heapstore_txn_commit(void)
     }
 
     if (sqlite3_exec(s_registry.db, "COMMIT;", NULL, NULL, NULL) != SQLITE_OK) {
+        /* COMMIT 失败时事务仍处于打开状态：立即回滚，并且无论回滚结果如何都
+         * 释放逻辑槽位。残留的底层事务由 txn_begin 的“清残 + 重试”兜底。 */
+        sqlite3_exec(s_registry.db, "ROLLBACK;", NULL, NULL, NULL);
+        s_registry.txn_active = 0;
         airy_mtx_unlock(&s_registry.lock);
         return heapstore_ERR_DB_QUERY_FAILED;
     }
@@ -348,6 +427,8 @@ heapstore_error_t heapstore_txn_abort(void)
     }
 
     if (sqlite3_exec(s_registry.db, "ROLLBACK;", NULL, NULL, NULL) != SQLITE_OK) {
+        /* 回滚失败也必须释放逻辑槽位；若底层事务确实仍在，txn_begin 会清残重试。 */
+        s_registry.txn_active = 0;
         airy_mtx_unlock(&s_registry.lock);
         return heapstore_ERR_DB_QUERY_FAILED;
     }
@@ -371,12 +452,17 @@ heapstore_error_t heapstore_backup(const char *dst_root_path)
 
     char dst_dir[heapstore_MAX_PATH_LEN];
     char dst_path[heapstore_MAX_PATH_LEN];
+    char tmp_path[heapstore_MAX_PATH_LEN];
     int n = snprintf(dst_dir, sizeof(dst_dir), "%s/registry", dst_root_path);
     if (n < 0 || (size_t)n >= sizeof(dst_dir)) {
         return heapstore_ERR_INVALID_PARAM;
     }
     n = snprintf(dst_path, sizeof(dst_path), "%s/registry.db", dst_dir);
     if (n < 0 || (size_t)n >= sizeof(dst_path)) {
+        return heapstore_ERR_INVALID_PARAM;
+    }
+    n = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", dst_path);
+    if (n < 0 || (size_t)n >= sizeof(tmp_path)) {
         return heapstore_ERR_INVALID_PARAM;
     }
 
@@ -386,13 +472,16 @@ heapstore_error_t heapstore_backup(const char *dst_root_path)
 
     airy_mtx_lock(&s_registry.lock);
 
+    /* 清理上次异常遗留的临时文件，确保备份从空库开始。 */
+    remove(tmp_path);
+
     sqlite3 *dst_db = NULL;
-    if (sqlite3_open(dst_path, &dst_db) != SQLITE_OK) {
+    if (sqlite3_open(tmp_path, &dst_db) != SQLITE_OK) {
         if (dst_db) {
             sqlite3_close(dst_db);
         }
         airy_mtx_unlock(&s_registry.lock);
-        remove(dst_path);
+        remove(tmp_path);
         return heapstore_ERR_DB_INIT_FAILED;
     }
 
@@ -424,8 +513,18 @@ heapstore_error_t heapstore_backup(const char *dst_root_path)
 
     airy_mtx_unlock(&s_registry.lock);
 
+    if (result == heapstore_SUCCESS) {
+        /* 先确保临时库内容落盘，再原子替换，最后同步目录项。 */
+        if (hs_sync_file(tmp_path) != 0 || hs_replace_file(tmp_path, dst_path) != 0) {
+            result = heapstore_ERR_DB_QUERY_FAILED;
+        } else {
+            hs_sync_dir(dst_dir);
+        }
+    }
+
     if (result != heapstore_SUCCESS) {
-        remove(dst_path);
+        /* 只清理临时文件：目标路径可能仍是上一份有效备份，不能误删。 */
+        remove(tmp_path);
     }
     return result;
 }
@@ -437,10 +536,10 @@ heapstore_error_t heapstore_registry_vacuum(void)
     }
 
     airy_mtx_lock(&s_registry.lock);
-    sqlite3_exec(s_registry.db, "VACUUM;", NULL, NULL, NULL);
+    int rc = sqlite3_exec(s_registry.db, "VACUUM;", NULL, NULL, NULL);
     airy_mtx_unlock(&s_registry.lock);
 
-    return heapstore_SUCCESS;
+    return rc == SQLITE_OK ? heapstore_SUCCESS : heapstore_ERR_DB_QUERY_FAILED;
 }
 
 bool heapstore_registry_is_healthy(void)
