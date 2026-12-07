@@ -178,7 +178,7 @@ heapstore_error_t heapstore_trace_get_stats(uint64_t *total_spans, uint64_t *pen
  * @reentrant no
 
  * @since v1.0.0*/
-heapstore_error_t heapstore_trace_cleanup(int days_to_keep, uint64_t *freed_bytes);
+heapstore_error_t heapstore_trace_cleanup(int days_to_keep, uint64_t *freed_bytes, bool dry_run);
 
 /**
   * @brief Check whether the trace subsystem is healthy

@@ -142,7 +142,7 @@ static void test_log_cleanup(void)
     if (err == heapstore_SUCCESS) {
         uint64_t freed = 0;
 
-        err = heapstore_log_cleanup(7, &freed);
+        err = heapstore_log_cleanup(7, &freed, false);
         assert(err == heapstore_SUCCESS);
 
         heapstore_log_shutdown();

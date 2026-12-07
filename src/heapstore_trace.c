@@ -396,7 +396,7 @@ heapstore_error_t heapstore_trace_get_stats(uint64_t *total_spans, uint64_t *pen
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wformat-truncation"
-heapstore_error_t heapstore_trace_cleanup(int days_to_keep, uint64_t *freed_bytes)
+heapstore_error_t heapstore_trace_cleanup(int days_to_keep, uint64_t *freed_bytes, bool dry_run)
 {
     time_t cutoff_time;
     heapstore_error_t st;
@@ -409,7 +409,7 @@ heapstore_error_t heapstore_trace_cleanup(int days_to_keep, uint64_t *freed_byte
     char spans_path[heapstore_TRACE_MAX_PATH];
     snprintf(spans_path, sizeof(spans_path), "%s/spans", s_trace_path);
 
-    heapstore_dir_clean(spans_path, cutoff_time, freed_bytes);
+    heapstore_dir_clean(spans_path, cutoff_time, freed_bytes, dry_run);
 
     airy_mtx_unlock(&s_trace_lock);
 

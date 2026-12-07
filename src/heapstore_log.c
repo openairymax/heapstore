@@ -149,6 +149,15 @@ static FILE *get_service_log_file(const char *service)
     for (size_t i = 0; i < s_service_log_count; i++) {
         if (strcmp(s_service_logs[i].service_name, safe_service) == 0) {
             FILE *fp = s_service_logs[i].file;
+            if (!fp) {
+                /* cleanup 会关闭活动文件句柄以避开“删除后仍写入”的悬挂
+                 * inode，这里按需惰性重开。 */
+                char reopen_path[heapstore_LOG_MAX_PATH];
+                snprintf(reopen_path, sizeof(reopen_path), "%s/services/%s.log",
+                         get_log_base_path(), safe_service);
+                fp = fopen(reopen_path, "a");
+                s_service_logs[i].file = fp;
+            }
             airy_mtx_unlock(&s_service_lock);
             return fp;
         }
@@ -392,7 +401,7 @@ heapstore_error_t heapstore_log_rotate(void)
     return heapstore_SUCCESS;
 }
 
-heapstore_error_t heapstore_log_cleanup(int days_to_keep, uint64_t *freed_bytes)
+heapstore_error_t heapstore_log_cleanup(int days_to_keep, uint64_t *freed_bytes, bool dry_run)
 {
     time_t cutoff_time;
     heapstore_error_t st;
@@ -400,13 +409,33 @@ heapstore_error_t heapstore_log_cleanup(int days_to_keep, uint64_t *freed_bytes)
         return st;
     }
 
-    heapstore_dir_clean(get_log_base_path(), cutoff_time, freed_bytes);
+    /* 清理前先关闭活动句柄：直接 unlink 仍在写入的日志会让后续 fputs 落到
+     * 已删除的 inode，日志在路径上永久丢失。关闭后写入路径按需惰性重开。
+     * 锁次序与 heapstore_log_write 一致（s_log_lock → s_service_lock）。 */
+    airy_mtx_lock(&s_log_lock);
+    if (s_main_log_file) {
+        fflush(s_main_log_file);
+        fclose(s_main_log_file);
+        s_main_log_file = NULL;
+    }
+    airy_mtx_lock(&s_service_lock);
+    for (size_t i = 0; i < s_service_log_count; i++) {
+        if (s_service_logs[i].file) {
+            fflush(s_service_logs[i].file);
+            fclose(s_service_logs[i].file);
+            s_service_logs[i].file = NULL;
+        }
+    }
+    airy_mtx_unlock(&s_service_lock);
+
+    heapstore_dir_clean(get_log_base_path(), cutoff_time, freed_bytes, dry_run);
     const char *subdirs[] = {"kernel", "services", "apps"};
     for (size_t i = 0; i < sizeof(subdirs) / sizeof(subdirs[0]); i++) {
         char sub[heapstore_LOG_MAX_PATH];
         snprintf(sub, sizeof(sub), "%s/%s", get_log_base_path(), subdirs[i]);
-        heapstore_dir_clean(sub, cutoff_time, freed_bytes);
+        heapstore_dir_clean(sub, cutoff_time, freed_bytes, dry_run);
     }
+    airy_mtx_unlock(&s_log_lock);
 
     return heapstore_SUCCESS;
 }

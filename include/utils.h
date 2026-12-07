@@ -65,10 +65,11 @@ bool heapstore_dir_size(const char *path, uint64_t *out_size, uint32_t *out_coun
  * @reentrant yes
  *
  * @note Missing or unreadable directories yield 0 without error;
- *       accumulates into freed only for successfully deleted files
+ *       accumulates into freed only for files actually deleted, or for
+ *       files that would be deleted when dry_run is true
  * @since v0.1.19
  */
-uint64_t heapstore_dir_clean(const char *dir, time_t cutoff, uint64_t *freed);
+uint64_t heapstore_dir_clean(const char *dir, time_t cutoff, uint64_t *freed, bool dry_run);
 
 /**
  * @brief Shared prologue for partition cleanup entry points

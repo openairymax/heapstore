@@ -121,7 +121,7 @@ bool heapstore_dir_size(const char *path, uint64_t *out_size, uint32_t *out_coun
     return true;
 }
 
-uint64_t heapstore_dir_clean(const char *dir, time_t cutoff, uint64_t *freed)
+uint64_t heapstore_dir_clean(const char *dir, time_t cutoff, uint64_t *freed, bool dry_run)
 {
     if (!dir || !dir[0]) {
         return 0;
@@ -157,7 +157,7 @@ uint64_t heapstore_dir_clean(const char *dir, time_t cutoff, uint64_t *freed)
         uint64_t file_size = ((uint64_t)find_data.nFileSizeHigh << 32) | find_data.nFileSizeLow;
         char filepath[MAX_PATH];
         snprintf(filepath, sizeof(filepath), "%s/%s", dir, find_data.cFileName);
-        if (DeleteFileA(filepath)) {
+        if (dry_run || DeleteFileA(filepath)) {
             local_freed += file_size;
             if (freed) {
                 *freed += file_size;
@@ -187,7 +187,7 @@ uint64_t heapstore_dir_clean(const char *dir, time_t cutoff, uint64_t *freed)
         }
 
         uint64_t file_size = (uint64_t)st.st_size;
-        if (unlink(filepath) == 0) {
+        if (dry_run || unlink(filepath) == 0) {
             local_freed += file_size;
             if (freed) {
                 *freed += file_size;

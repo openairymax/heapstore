@@ -195,7 +195,7 @@ heapstore_error_t heapstore_cleanup(bool dry_run, uint64_t *freed_bytes)
     heapstore_error_t result = heapstore_SUCCESS;
 
     uint64_t log_freed = 0;
-    heapstore_error_t log_err = heapstore_log_cleanup(log_retention_days, &log_freed);
+    heapstore_error_t log_err = heapstore_log_cleanup(log_retention_days, &log_freed, dry_run);
     if (log_err == heapstore_SUCCESS) {
         total_freed += log_freed;
     } else {
@@ -203,7 +203,8 @@ heapstore_error_t heapstore_cleanup(bool dry_run, uint64_t *freed_bytes)
     }
 
     uint64_t trace_freed = 0;
-    heapstore_error_t trace_err = heapstore_trace_cleanup(trace_retention_days, &trace_freed);
+    heapstore_error_t trace_err =
+        heapstore_trace_cleanup(trace_retention_days, &trace_freed, dry_run);
     if (trace_err == heapstore_SUCCESS) {
         total_freed += trace_freed;
     } else {
@@ -213,7 +214,7 @@ heapstore_error_t heapstore_cleanup(bool dry_run, uint64_t *freed_bytes)
     }
 
     if (freed_bytes) {
-        *freed_bytes = dry_run ? 0 : total_freed;
+        *freed_bytes = total_freed;
     }
 
     return result;

@@ -158,7 +158,7 @@ heapstore_error_t heapstore_log_rotate(void);
  * @reentrant no
 
  * @since v1.0.0*/
-heapstore_error_t heapstore_log_cleanup(int days_to_keep, uint64_t *freed_bytes);
+heapstore_error_t heapstore_log_cleanup(int days_to_keep, uint64_t *freed_bytes, bool dry_run);
 
 /**
   * @brief Get log file information
