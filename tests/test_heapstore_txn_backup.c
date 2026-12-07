@@ -51,12 +51,16 @@ static int test_failures = 0;
 #define TEST_TXN_ROOT AIRY_TMP_DIR "/heapstore_d21_txn"
 #define TEST_BACKUP_SRC AIRY_TMP_DIR "/heapstore_d21_backup_src"
 #define TEST_BACKUP_DST AIRY_TMP_DIR "/heapstore_d21_backup_dst"
+#define TEST_BACKUP_BAD AIRY_TMP_DIR "/heapstore_d21_backup_bad"
+#define TEST_BACKUP_BAD_DST AIRY_TMP_DIR "/heapstore_d21_backup_bad_dst"
 
 static void clean_test_dirs(void)
 {
     airy_io_remove_dir_recursive(TEST_TXN_ROOT);
     airy_io_remove_dir_recursive(TEST_BACKUP_SRC);
     airy_io_remove_dir_recursive(TEST_BACKUP_DST);
+    airy_io_remove_dir_recursive(TEST_BACKUP_BAD);
+    airy_io_remove_dir_recursive(TEST_BACKUP_BAD_DST);
 }
 
 static heapstore_error_t init_at(const char *root)
@@ -166,6 +170,43 @@ static void test_backup_restore(void)
     heapstore_shutdown();
 }
 
+/* 备份失败路径：目标库位置被同名目录占住，原子替换必然失败。此时
+ * 函数必须返回错误、清掉临时文件，且源库数据不受影响。 */
+static void test_backup_failure(void)
+{
+    printf("\n=== Test: Backup Failure Keeps Source Intact ===\n");
+
+    TEST_ASSERT_EQ(heapstore_SUCCESS, init_at(TEST_BACKUP_BAD),
+                   "backup failure source init should succeed");
+
+    heapstore_session_record_t source;
+    fill_session(&source, "d21_fail_session");
+    TEST_ASSERT_EQ(heapstore_SUCCESS, heapstore_registry_add_session(&source),
+                   "source add_session should succeed");
+
+    char blocked[512];
+    snprintf(blocked, sizeof(blocked), "%s/registry/registry.db", TEST_BACKUP_BAD_DST);
+    TEST_ASSERT_EQ(0, airy_io_mkdir_p(blocked, 0755), "blocking directory should be created");
+
+    TEST_ASSERT(heapstore_backup(TEST_BACKUP_BAD_DST) != heapstore_SUCCESS,
+                "backup onto a directory must fail");
+
+    char tmp_path[600];
+    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", blocked);
+    FILE *leftover = fopen(tmp_path, "rb");
+    TEST_ASSERT(leftover == NULL, "failed backup must not leave a temp file");
+    if (leftover) {
+        fclose(leftover);
+    }
+
+    heapstore_session_record_t fetched;
+    AIRY_MEMSET(&fetched, 0, sizeof(fetched));
+    TEST_ASSERT_EQ(heapstore_SUCCESS, heapstore_registry_get_session(source.id, &fetched),
+                   "source data must survive a failed backup");
+
+    heapstore_shutdown();
+}
+
 int main(void)
 {
     printf("=== heapstore transaction/backup tests (0.1.21 D-21) ===\n");
@@ -173,6 +214,7 @@ int main(void)
     clean_test_dirs();
     test_txn_state_machine();
     test_backup_restore();
+    test_backup_failure();
 
     printf("\n%d passed, %d failed\n", test_passes, test_failures);
     return test_failures == 0 ? 0 : 1;
