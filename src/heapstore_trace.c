@@ -27,6 +27,7 @@
 static bool s_initialized = false;
 static char s_trace_path[heapstore_TRACE_MAX_PATH] = {0};
 static airy_mtx_t s_trace_lock = {0};
+static airy_mtx_t s_flush_lock = {0};
 static heapstore_span_t *s_span_buffer = NULL;
 static size_t s_span_count = 0;
 static heapstore_trace_exporter_config_t s_exporter_config = {0};
@@ -40,6 +41,7 @@ heapstore_error_t heapstore_trace_init(void)
     }
 
     airy_mtx_init(&s_trace_lock);
+    airy_mtx_init(&s_flush_lock);
 
     char base_path[heapstore_TRACE_MAX_PATH];
     snprintf(base_path, sizeof(base_path), "%s/traces", heapstore_get_root());
@@ -312,17 +314,77 @@ heapstore_error_t heapstore_trace_config_exporter(const heapstore_trace_exporter
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wformat-truncation"
+/* 锁内组包：调用方须持 s_trace_lock，把前 count 条 span 序列化为内存 JSON，
+ * 不触碰文件系统，避免慢盘把持锁时间放大成写 span 的全局停顿。 */
+static heapstore_error_t trace_pack_spans(size_t count, char **out_buf, size_t *out_len)
+{
+    /* 单条上限：trace_id 64 + span_id 32 + name 128 + 两个 64 位整数各 20 位
+     * + 固定标点约 130 字节，512 足够，另留 64 字节头部余量。 */
+    size_t cap = count * 512 + 64;
+    char *buf = (char *)AIRY_MALLOC(cap);
+    if (!buf) {
+        return heapstore_ERR_OUT_OF_MEMORY;
+    }
+
+    size_t pos = 0;
+    int n = snprintf(buf, cap, "{\n  \"spans\": [\n");
+    pos = (n > 0) ? (size_t)n : 0;
+    for (size_t i = 0; i < count; i++) {
+        n = snprintf(buf + pos, cap - pos,
+                     "    {\n"
+                     "      \"trace_id\": \"%s\",\n"
+                     "      \"span_id\": \"%s\",\n"
+                     "      \"name\": \"%s\",\n"
+                     "      \"start_time_ns\": %llu,\n"
+                     "      \"end_time_ns\": %llu\n"
+                     "    }%s\n",
+                     s_span_buffer[i].trace_id, s_span_buffer[i].span_id,
+                     s_span_buffer[i].name,
+                     (unsigned long long)s_span_buffer[i].start_time_ns,
+                     (unsigned long long)s_span_buffer[i].end_time_ns,
+                     (i + 1 < count) ? "," : "");
+        if (n < 0 || (size_t)n >= cap - pos) {
+            AIRY_FREE(buf);
+            return heapstore_ERR_NO_SPACE;
+        }
+        pos += (size_t)n;
+    }
+    n = snprintf(buf + pos, cap - pos, "  ]\n}\n");
+    if (n < 0 || (size_t)n >= cap - pos) {
+        AIRY_FREE(buf);
+        return heapstore_ERR_NO_SPACE;
+    }
+    pos += (size_t)n;
+
+    *out_buf = buf;
+    *out_len = pos;
+    return heapstore_SUCCESS;
+}
+
 heapstore_error_t heapstore_trace_flush(void)
 {
     if (!s_initialized) {
         return heapstore_ERR_NOT_INITIALIZED;
     }
 
-    airy_mtx_lock(&s_trace_lock);
+    /* flush 之间串行化，但不占用数据锁：并发 flush 会争同一秒级文件名，
+     * 后写者覆盖先写者后双方各清一次前缀，导致 span 只落一份到磁盘。 */
+    airy_mtx_lock(&s_flush_lock);
 
-    if (s_span_count == 0) {
-        airy_mtx_unlock(&s_trace_lock);
-        return heapstore_SUCCESS;
+    airy_mtx_lock(&s_trace_lock);
+    size_t batch = s_span_count;
+    char *payload = NULL;
+    size_t payload_len = 0;
+    heapstore_error_t st = heapstore_SUCCESS;
+    if (batch > 0) {
+        st = trace_pack_spans(batch, &payload, &payload_len);
+    }
+    airy_mtx_unlock(&s_trace_lock);
+
+    if (st != heapstore_SUCCESS || batch == 0) {
+        AIRY_FREE(payload);
+        airy_mtx_unlock(&s_flush_lock);
+        return st;
     }
 
     char filename[256];
@@ -334,39 +396,42 @@ heapstore_error_t heapstore_trace_flush(void)
     char filepath[heapstore_TRACE_MAX_PATH];
     snprintf(filepath, sizeof(filepath), "%s/spans/%s", s_trace_path, filename);
 
+    /* 落盘失败时不丢 span：先确认写全，再回收已落盘的前缀。 */
+    st = heapstore_SUCCESS;
     FILE *fp = fopen(filepath, "w");
     if (!fp) {
+        st = heapstore_ERR_FILE_OPEN_FAILED;
+    } else {
+        size_t written = fwrite(payload, 1, payload_len, fp);
+        if (fclose(fp) != 0 || written != payload_len) {
+            st = heapstore_ERR_FILE_OPERATION_FAILED;
+        }
+    }
+    AIRY_FREE(payload);
+
+    if (st == heapstore_SUCCESS) {
+        airy_mtx_lock(&s_trace_lock);
+        /* 只回收本次组包的前 batch 条；期间追加的 span 原样保留。
+         * 落盘窗口内 shutdown 可能已释放缓冲，此时无需回收。 */
+        size_t drop = (batch < s_span_count) ? batch : s_span_count;
+        if (s_span_buffer) {
+            for (size_t i = 0; i < drop; i++) {
+                AIRY_FREE(s_span_buffer[i].attributes);
+            }
+            if (drop < s_span_count) {
+                __builtin_memmove(&s_span_buffer[0], &s_span_buffer[drop],
+                                  (s_span_count - drop) * sizeof(heapstore_span_t));
+            }
+            __builtin_memset(&s_span_buffer[s_span_count - drop], 0,
+                             drop * sizeof(heapstore_span_t));
+            s_span_count -= drop;
+        }
         airy_mtx_unlock(&s_trace_lock);
-        return heapstore_ERR_FILE_OPEN_FAILED;
     }
 
-    char _buf[512];
-    fputs("{\n  \"spans\": [\n", fp);
-    for (size_t i = 0; i < s_span_count; i++) {
-        fputs("    {\n", fp);
-        snprintf(_buf, sizeof(_buf), "      \"trace_id\": \"%s\",\n", s_span_buffer[i].trace_id);
-        fputs(_buf, fp);
-        snprintf(_buf, sizeof(_buf), "      \"span_id\": \"%s\",\n", s_span_buffer[i].span_id);
-        fputs(_buf, fp);
-        snprintf(_buf, sizeof(_buf), "      \"name\": \"%s\",\n", s_span_buffer[i].name);
-        fputs(_buf, fp);
-        snprintf(_buf, sizeof(_buf), "      \"start_time_ns\": %lu,\n",
-                 (unsigned long)s_span_buffer[i].start_time_ns);
-        fputs(_buf, fp);
-        snprintf(_buf, sizeof(_buf), "      \"end_time_ns\": %lu\n",
-                 (unsigned long)s_span_buffer[i].end_time_ns);
-        fputs(_buf, fp);
-        snprintf(_buf, sizeof(_buf), "    }%s\n", (i < s_span_count - 1) ? "," : "");
-        fputs(_buf, fp);
-    }
-    fputs("  ]\n}\n", fp);
+    airy_mtx_unlock(&s_flush_lock);
 
-    fclose(fp);
-    s_span_count = 0;
-
-    airy_mtx_unlock(&s_trace_lock);
-
-    return heapstore_SUCCESS;
+    return st;
 }
 #pragma GCC diagnostic pop
 
