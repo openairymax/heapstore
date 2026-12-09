@@ -145,19 +145,16 @@ static heapstore_error_t write_dispatch(const char *service, int level, const ch
         return heapstore_ERR_CIRCUIT_OPEN;
     }
 
-    bool is_failed = false;
-
-    if (!heapstore_ready()) {
-        is_failed = true;
-        heapstore_core_circuit_record_failure();
-    } else {
+    heapstore_error_t result =
         heapstore_log_write(level, service, trace_id, NULL, 0, message);
+    if (result == heapstore_SUCCESS) {
         heapstore_core_circuit_record_success();
+    } else {
+        heapstore_core_circuit_record_failure();
     }
 
-    heapstore_core_metrics_update(0, slow, is_failed);
-
-    return is_failed ? heapstore_ERR_NOT_INITIALIZED : heapstore_SUCCESS;
+    heapstore_core_metrics_update(0, slow, result != heapstore_SUCCESS);
+    return result;
 }
 
 heapstore_error_t heapstore_log_write_fast(const char *service, int level, const char *message)

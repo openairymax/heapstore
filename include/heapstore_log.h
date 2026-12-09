@@ -92,10 +92,15 @@ void heapstore_log_shutdown(void);
  * @threadsafe yes
  * @reentrant no
  *
+  * @return heapstore_SUCCESS when the record was emitted, or the write error
+  *         (heapstore_ERR_NOT_INITIALIZED / ERR_FILE_OPEN_FAILED /
+  *         ERR_FILE_OPERATION_FAILED). Level-filtered records return success.
+  *
   * @note Use the heapstore_LOG_* macros instead of direct calls
  */
-void heapstore_log_write(heapstore_log_level_t level, const char *service, const char *trace_id,
-                         const char *file, int line, const char *format, ...);
+heapstore_error_t heapstore_log_write(heapstore_log_level_t level, const char *service,
+                                      const char *trace_id, const char *file, int line,
+                                      const char *format, ...);
 
 /**
   * @brief Get the current log level

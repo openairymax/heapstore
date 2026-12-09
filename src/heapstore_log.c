@@ -269,15 +269,16 @@ void heapstore_log_shutdown(void)
     airy_mtx_unlock(&s_log_lock);
 }
 
-void heapstore_log_write(heapstore_log_level_t level, const char *service, const char *trace_id,
-                         const char *file, int line, const char *format, ...)
+heapstore_error_t heapstore_log_write(heapstore_log_level_t level, const char *service,
+                                      const char *trace_id, const char *file, int line,
+                                      const char *format, ...)
 {
     if (!s_initialized) {
-        return;
+        return heapstore_ERR_NOT_INITIALIZED;
     }
 
     if (level > s_log_level) {
-        return;
+        return heapstore_SUCCESS;
     }
 
     update_current_date();
@@ -287,7 +288,7 @@ void heapstore_log_write(heapstore_log_level_t level, const char *service, const
     FILE *fp = service ? get_service_log_file(service) : get_main_log_file();
     if (!fp) {
         airy_mtx_unlock(&s_log_lock);
-        return;
+        return heapstore_ERR_FILE_OPEN_FAILED;
     }
 
     time_t now = time(NULL);
@@ -315,11 +316,17 @@ void heapstore_log_write(heapstore_log_level_t level, const char *service, const
      * mechanism */
     vfprintf(fp, format, args);
     fputs("\n", fp);
-    fflush(fp);
 
     va_end(args);
 
+    heapstore_error_t result = heapstore_SUCCESS;
+    if (fflush(fp) != 0 || ferror(fp)) {
+        clearerr(fp);
+        result = heapstore_ERR_FILE_OPERATION_FAILED;
+    }
+
     airy_mtx_unlock(&s_log_lock);
+    return result;
 }
 
 heapstore_log_level_t heapstore_log_get_level(void)
