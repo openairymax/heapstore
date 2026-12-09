@@ -105,7 +105,7 @@ heapstore_init(&config);                        /* pass NULL for defaults */
 
 heapstore_log_write_fast("my_service", 1, "hot-path message");
 heapstore_log_write_slow("my_service", 1, "important message",
-                         "trace-001", 1000);    /* sync, validated */
+                         "trace-001");    /* sync, validated */
 
 heapstore_batch_context_t *ctx = heapstore_batch_begin(1024);
 heapstore_batch_add_session(ctx, &session);     /* enqueue, commit later */

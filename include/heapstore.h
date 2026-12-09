@@ -276,7 +276,6 @@ heapstore_error_t heapstore_log_write_fast(const char *service, int level, const
   * @param level [in] Log level
   * @param message [in] Log message
   * @param trace_id [in] Trace ID (may be NULL)
-  * @param timeout_ms [in] Timeout (milliseconds)
   * @return heapstore_error_t Error code
  *
  * @ownership message: BORROW
@@ -285,12 +284,14 @@ heapstore_error_t heapstore_log_write_fast(const char *service, int level, const
  *
   * @note Slow path for important log writes
   * @note Includes full parameter validation and error handling
+  * @note Synchronous write: there is no cancellation deadline, so callers
+  *       must not expect a timeout to abort an in-flight write.
  *
  * @see heapstore_log_write_fast()
  * @since v1.0.0
  */
 heapstore_error_t heapstore_log_write_slow(const char *service, int level, const char *message,
-                                           const char *trace_id, uint32_t timeout_ms);
+                                           const char *trace_id);
 
 /**
   * @brief Clean up expired data

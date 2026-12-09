@@ -166,9 +166,8 @@ heapstore_error_t heapstore_log_write_fast(const char *service, int level, const
 }
 
 heapstore_error_t heapstore_log_write_slow(const char *service, int level, const char *message,
-                                           const char *trace_id, uint32_t timeout_ms)
+                                           const char *trace_id)
 {
-    (void)timeout_ms;
     return write_dispatch(service, level, message, trace_id, false);
 }
 

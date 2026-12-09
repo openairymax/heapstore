@@ -105,7 +105,7 @@ heapstore_init(&config);                        /* 传 NULL 使用默认值 */
 
 heapstore_log_write_fast("my_service", 1, "hot-path message");
 heapstore_log_write_slow("my_service", 1, "important message",
-                         "trace-001", 1000);    /* 同步、带校验 */
+                         "trace-001");    /* 同步、带校验 */
 
 heapstore_batch_context_t *ctx = heapstore_batch_begin(1024);
 heapstore_batch_add_session(ctx, &session);     /* 先入队，随后统一提交 */
