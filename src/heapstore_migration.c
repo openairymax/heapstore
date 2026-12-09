@@ -329,7 +329,8 @@ heapstore_error_t mig_apply_cols(const mig_col_op_t *ops, size_t op_count,
 #ifndef AIRY_HAS_SQLITE3
     (void)ops;
     (void)op_count;
-    return heapstore_SUCCESS;
+    /* 无 SQLite 后端时迁移无法执行；返回成功会让上层误以为列已应用。 */
+    return heapstore_ERR_NOT_SUPPORTED;
 #else
     char db_path[heapstore_MAX_PATH_LEN];
     struct stat st;
