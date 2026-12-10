@@ -130,9 +130,11 @@ static int test_very_long_input(void)
     AIRY_MEMSET(long_service, 'A', sizeof(long_service));
     long_service[sizeof(long_service) - 1] = '\0';
 
+    /* 服务名是路径分量（services/<name>.log），path_clean 的契约是“超长
+     * 即拒”而非静默截断（截断会让不同服务名落到同一日志文件）。 */
     err = heapstore_log_write_fast(long_service, 0, "test");
-    if (err != heapstore_SUCCESS) {
-        TEST_FAIL("long_service_name", "Should handle very long service name gracefully");
+    if (err == heapstore_SUCCESS) {
+        TEST_FAIL("long_service_name", "Overlong service name must be rejected deterministically");
         heapstore_shutdown();
         return -1;
     }
@@ -164,15 +166,26 @@ static int test_special_characters_in_service_name(void)
         return -1;
     }
 
-    const char *dangerous_names[] = {"service; rm -rf /",   "service$(whoami)",
-                                     "service`id`",         "service|cat /etc/passwd",
-                                     "service& echo pwned", "service\ninjection",
-                                     "service\ttab",        NULL};
+    /* 分隔符/穿越片段一律拒绝（path_clean 契约，见 test_security_path_traversal）；
+     * 仅含 shell 元字符或控制字符的名称按安全字符集清洗后照常落盘。 */
+    const char *unsafe_path_names[] = {"service; rm -rf /", "service|cat /etc/passwd", NULL};
+    for (int i = 0; unsafe_path_names[i] != NULL; i++) {
+        err = heapstore_log_write_fast(unsafe_path_names[i], 0, "test");
+        if (err == heapstore_SUCCESS) {
+            TEST_FAIL("dangerous_name", "Path separators/traversal must be rejected");
+            heapstore_shutdown();
+            return -1;
+        }
+    }
 
-    for (int i = 0; dangerous_names[i] != NULL; i++) {
-        err = heapstore_log_write_fast(dangerous_names[i], 0, "test");
+    const char *sanitized_names[] = {"service$(whoami)", "service`id`",
+                                     "service& echo pwned", "service\ninjection",
+                                     "service\ttab", NULL};
+
+    for (int i = 0; sanitized_names[i] != NULL; i++) {
+        err = heapstore_log_write_fast(sanitized_names[i], 0, "test");
         if (err != heapstore_SUCCESS) {
-            TEST_FAIL("dangerous_name", "Should handle dangerous characters safely");
+            TEST_FAIL("dangerous_name", "Metacharacter-only names must be sanitized, not rejected");
             heapstore_shutdown();
             return -1;
         }
