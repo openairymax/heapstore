@@ -10,6 +10,7 @@
 
 #include "heapstore.h"
 #include "heapstore_log.h"
+#include "utils.h"
 #include "airy_memory.h"
 
 #include <assert.h>
@@ -134,6 +135,66 @@ static void test_log_rotate(void)
     printf("PASS\n");
 }
 
+/* 兄弟进程持句柄时删除/改名仍须成功：Windows 侧只有 delete-share 打开才
+ * 能满足，MSVC fopen 不共享 DELETE。轮换在 Windows 腿上曾因此必败
+ * （run 48983683656 的 test_heapstore_log 断言）。 */
+static void test_append_open_delete_share(void)
+{
+    printf("Test: append_open_delete_share...");
+
+    heapstore_error_t err = heapstore_log_init();
+    if (err == heapstore_SUCCESS) {
+        char path[512];
+        err = heapstore_log_get_service_path("probe_share", path, sizeof(path));
+        assert(err == heapstore_SUCCESS);
+
+        FILE *a = hs_open_append(path);
+        FILE *b = hs_open_append(path);
+        assert(a != NULL);
+        assert(b != NULL);
+        fputs("peer\n", a);
+        fflush(a);
+        assert(remove(path) == 0);
+        fclose(a);
+        fclose(b);
+
+        heapstore_log_shutdown();
+    }
+
+    printf("PASS\n");
+}
+
+/* 对端已完成轮换（源文件缺失）时轮换必须幂等成功，不得把“无文件可改
+ * 名”当成失败；随后仍须重建活动文件。 */
+static void test_log_rotate_peer(void)
+{
+    printf("Test: log_rotate_peer...");
+
+    heapstore_error_t err = heapstore_log_init();
+    if (err == heapstore_SUCCESS) {
+        char path[512];
+        err = heapstore_log_get_service_path(NULL, path, sizeof(path));
+        assert(err == heapstore_SUCCESS);
+
+        FILE *peer = hs_open_append(path);
+        assert(peer != NULL);
+        fputs("peer line\n", peer);
+        fflush(peer);
+
+        err = heapstore_log_rotate();
+        assert(err == heapstore_SUCCESS);
+
+        assert(remove(path) == 0);
+        err = heapstore_log_rotate();
+        assert(err == heapstore_SUCCESS);
+
+        fclose(peer);
+        heapstore_log_shutdown();
+    }
+
+    printf("PASS\n");
+}
+
 static void test_log_cleanup(void)
 {
     printf("Test: log_cleanup...");
@@ -235,6 +296,8 @@ int main(void)
     test_log_get_set_level();
     test_log_get_service_path();
     test_log_rotate();
+    test_append_open_delete_share();
+    test_log_rotate_peer();
     test_log_cleanup();
     test_log_get_file_info();
     test_log_get_stats();

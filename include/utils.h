@@ -13,6 +13,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <time.h>
 
 #include "heapstore.h"
@@ -161,6 +162,22 @@ int heapstore_path_clean(char *output, const char *input, size_t size);
  * @since v0.1.0
  */
 bool heapstore_ident_safe(const char *input);
+
+/**
+ * @brief 追加方式打开文件，Windows 下带 delete-share 语义
+ *
+ * 盘子分区内日志、轨迹等 append-only 文件会被同 HOME 下的兄弟进程同时
+ * 持有。MSVC fopen 不共享 DELETE，导致轮换改名在 Windows 上必败（POSIX
+ * rename 对已打开文件无此限制）。本函数统一三端的“可轮换的追加打开”。
+ *
+ * @param path [in] 文件路径
+ * @return FILE* 成功返回句柄（调用方 fclose 回收），失败返回 NULL
+ *
+ * @ownership caller owns the returned FILE handle
+ * @threadsafe yes
+ * @reentrant yes
+ */
+FILE *hs_open_append(const char *path);
 
 #ifdef __cplusplus
 }

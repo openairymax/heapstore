@@ -18,6 +18,8 @@
 #include <time.h>
 
 #ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
 #include <windows.h>
 #else
 #include "airy_dirent.h"
@@ -289,4 +291,35 @@ bool heapstore_ident_safe(const char *input)
     }
 
     return true;
+}
+
+FILE *hs_open_append(const char *path)
+{
+    if (!path || !path[0]) {
+        return NULL;
+    }
+#if defined(_WIN32)
+    /* MSVC fopen 的共享模式只有 READ|WRITE，不含 DELETE：兄弟进程（同一
+     * HOME 下并发的用例/守护）持有同一日志句柄时，MoveFileEx 轮换因
+     * ERROR_SHARING_VIOLATION 必败，而 POSIX rename 对已打开文件照常成功。
+     * 显式以 delete-share 打开，使轮换语义三端一致。 */
+    HANDLE h = CreateFileA(path, FILE_APPEND_DATA | SYNCHRONIZE,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                           OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        return NULL;
+    }
+    int fd = _open_osfhandle((intptr_t)h, _O_APPEND | _O_TEXT);
+    if (fd < 0) {
+        CloseHandle(h);
+        return NULL;
+    }
+    FILE *fp = _fdopen(fd, "a");
+    if (!fp) {
+        _close(fd);
+    }
+    return fp;
+#else
+    return fopen(path, "a");
+#endif
 }

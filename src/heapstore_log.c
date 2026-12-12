@@ -18,6 +18,7 @@
 
 #include "airy_memory.h"
 
+#include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -125,7 +126,7 @@ static FILE *get_main_log_file(void)
     char filepath[heapstore_LOG_MAX_PATH];
     snprintf(filepath, sizeof(filepath), "%s/kernel/agentrt.log", base);
 
-    s_main_log_file = fopen(filepath, "a");
+    s_main_log_file = hs_open_append(filepath);
     if (!s_main_log_file) {
         return NULL;
     }
@@ -155,7 +156,7 @@ static FILE *get_service_log_file(const char *service)
                 char reopen_path[heapstore_LOG_MAX_PATH];
                 snprintf(reopen_path, sizeof(reopen_path), "%s/services/%s.log",
                          get_log_base_path(), safe_service);
-                fp = fopen(reopen_path, "a");
+                fp = hs_open_append(reopen_path);
                 s_service_logs[i].file = fp;
             }
             airy_mtx_unlock(&s_service_lock);
@@ -172,7 +173,7 @@ static FILE *get_service_log_file(const char *service)
         char filepath[heapstore_LOG_MAX_PATH];
         snprintf(filepath, sizeof(filepath), "%s/services/%s.log", base, safe_service);
 
-        FILE *fp = fopen(filepath, "a");
+        FILE *fp = hs_open_append(filepath);
         if (fp) {
             /* Fix sizeof(macro) misuse: the old code took the int size of
               * heapstore_LOG_MAX_SERVICE_LEN (4/8 bytes), truncating service names so
@@ -223,7 +224,7 @@ heapstore_error_t heapstore_log_init(void)
     heapstore_dir_ensure(apps_dir);
 
     update_current_date();
-    s_main_log_file = fopen(main_log_path, "a");
+    s_main_log_file = hs_open_append(main_log_path);
     if (!s_main_log_file) {
         return heapstore_ERR_FILE_OPEN_FAILED;
     }
@@ -390,19 +391,28 @@ heapstore_error_t heapstore_log_rotate(void)
     snprintf(new_path, sizeof(new_path), "%s/kernel/airy_%s.log", get_log_base_path(), timestamp);
 
     if (heapstore_atomic_replace(old_path, new_path) != 0) {
-        AIRY_LOG_ERROR("heapstore_log: failed to rotate log file: %s -> %s", old_path, new_path);
-        airy_mtx_unlock(&s_log_lock);
-        return heapstore_ERR_FILE_OPERATION_FAILED;
+        /* 同 HOME 的兄弟进程可能已先完成轮换：此时源文件不存在（ENOENT），
+         * 轮换目标已达成，重建活动文件即可，不判失败。其余错误码按原样
+         * 上抛并把 errno 落日志——EACCES/EBUSY 指向真实句柄争用，缺了它
+         * 只剩“轮换失败”一句话，无法区分根因。 */
+        if (errno != ENOENT) {
+            AIRY_LOG_ERROR("heapstore_log: failed to rotate log file: %s -> %s (errno=%d: %s)",
+                           old_path, new_path, errno, strerror(errno));
+            airy_mtx_unlock(&s_log_lock);
+            return heapstore_ERR_FILE_OPERATION_FAILED;
+        }
+        AIRY_LOG_INFO("heapstore_log: log already rotated by peer: %s", old_path);
+    } else {
+        AIRY_LOG_INFO("heapstore_log: log rotated: %s -> %s", old_path, new_path);
     }
 
-    s_main_log_file = fopen(old_path, "a");
+    s_main_log_file = hs_open_append(old_path);
     if (!s_main_log_file) {
         AIRY_LOG_ERROR("heapstore_log: failed to create new log file after rotation: %s", old_path);
         airy_mtx_unlock(&s_log_lock);
         return heapstore_ERR_FILE_OPEN_FAILED;
     }
 
-    AIRY_LOG_INFO("heapstore_log: log rotated: %s -> %s", old_path, new_path);
     airy_mtx_unlock(&s_log_lock);
 
     return heapstore_SUCCESS;
