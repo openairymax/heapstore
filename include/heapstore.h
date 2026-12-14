@@ -128,30 +128,6 @@ typedef struct heapstore_stats {
 } heapstore_stats_t;
 
 /**
-  * @brief Performance metrics structure
- */
-typedef struct heapstore_metrics {
-    uint64_t total_operations;
-    uint64_t failed_operations;
-    uint64_t fast_path_operations;
-    uint64_t slow_path_operations;
-    uint64_t circuit_breaker_trips;
-    double avg_operation_time_ns;
-    uint64_t peak_concurrent_ops;
-} heapstore_metrics_t;
-
-/**
-  * @brief Circuit breaker status information
- */
-typedef struct heapstore_circuit_info {
-    heapstore_circuit_state_t state;
-    uint32_t failure_count;
-    uint64_t last_failure_time;
-    uint32_t threshold;
-    uint32_t timeout_sec;
-} heapstore_circuit_info_t;
-
-/**
   * @brief Initialize the data partition
  *
   * @param manager [in] Configuration parameters (NULL for defaults)
@@ -464,57 +440,12 @@ heapstore_error_t heapstore_backup(const char *dst_root_path);
 heapstore_error_t heapstore_health_check(bool *registry_ok, bool *trace_ok, bool *log_ok,
                                          bool *ipc_ok, bool *memory_ok);
 
-/**
-  * @brief Get performance metrics
- *
-  * @param metrics [out] Output metrics structure
-  * @return heapstore_error_t Error code
- *
- * @ownership metrics: BORROW (caller-owned buffer, function writes to it)
- * @threadsafe yes
- * @reentrant yes
-
- * @since v1.0.0*/
-heapstore_error_t heapstore_get_metrics(heapstore_metrics_t *metrics);
-
-/**
-  * @brief Reset performance metrics
- *
-  * @return heapstore_error_t Error code
- *
- * @threadsafe yes
- * @reentrant no
-
- * @since v1.0.0*/
-heapstore_error_t heapstore_reset_metrics(void);
-
-/**
-  * @brief Get the circuit breaker status
- *
-  * @param info [out] Output circuit breaker status
-  * @return heapstore_error_t Error code
- *
- * @ownership info: BORROW (caller-owned buffer, function writes to it)
- * @threadsafe yes
- * @reentrant yes
-
- * @since v1.0.0*/
-heapstore_error_t heapstore_get_circuit_state(heapstore_circuit_info_t *info);
-
-/**
-  * @brief Manually reset the circuit breaker
- *
-  * @return heapstore_error_t Error code
- *
- * @threadsafe yes
- * @reentrant no
- *
-  * @note Usually called manually after a problem is fixed
- */
-heapstore_error_t heapstore_reset_circuit(void);
-
 #ifdef __cplusplus
 }
 #endif
+
+/* 运维面契约（指标与熔断）独立成头：核心生命周期的消费者不必连带拉入
+ * 采样结构。放在末尾以避开循环包含——本头先完成枚举定义，再由该头取用。 */
+#include "heapstore_metrics.h"
 
 #endif /* AIRY_heapstore_H */

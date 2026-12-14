@@ -30,6 +30,7 @@ set(heapstore_SOURCES
 
 set(heapstore_HEADERS
     include/heapstore.h
+    include/heapstore_metrics.h
     include/heapstore_registry.h
     include/heapstore_journal.h
     include/heapstore_trace.h
