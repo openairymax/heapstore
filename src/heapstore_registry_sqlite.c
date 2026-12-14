@@ -114,6 +114,11 @@ heapstore_error_t heapstore_registry_init(void)
         return heapstore_ERR_DB_INIT_FAILED;
     }
 
+    /* 多进程同时首启会并发跑建表 DDL：未设忙等时 SQLite 立刻返回
+     * SQLITE_BUSY，registry 初始化失败并拖垮整个 heapstore_init（285H
+     * 实机 5 个 core daemon 并发首启实证：registry init failed, err=-8）。 */
+    sqlite3_busy_timeout(s_registry.db, 5000);
+
     /* WAL 是性能优化而非正确性前提：失败时降级为默认回滚日志并显式告警，
      * 不静默忽略。synchronous 保持默认 FULL 同样安全，仅性能下降。 */
     char *pragma_err = NULL;

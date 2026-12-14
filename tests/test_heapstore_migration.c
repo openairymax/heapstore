@@ -94,6 +94,7 @@ static void remove_tree(const char *path)
 #else
 #include <dirent.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 static void remove_tree(const char *path)
 {
@@ -295,6 +296,51 @@ static int test_init_fail_closed_on_corrupt(const char *root)
     return 0;
 }
 
+#ifndef _WIN32
+/* 285H 实机定因回归：多进程并发首启同一 root，schema 版本写入与 registry
+ * 建表 DDL 都必须成功。旧实现共用固定 .tmp 且 SQLite 无忙等，并发首启会
+ * 出现 schema version check FAILED 与 registry init failed(err=-8)。 */
+static int test_concurrent_first_init(const char *root)
+{
+    enum { CHILDREN = 5 };
+    pid_t pids[CHILDREN];
+
+    remove_tree(root);
+    for (int i = 0; i < CHILDREN; i++) {
+        pid_t p = fork();
+        if (p == 0) {
+            heapstore_config_t child_cfg = {0};
+            child_cfg.root_path = root;
+            if (heapstore_init(&child_cfg) != heapstore_SUCCESS) {
+                _exit(1);
+            }
+            heapstore_shutdown();
+            _exit(0);
+        }
+        REQUIRE(p > 0);
+        pids[i] = p;
+    }
+
+    for (int i = 0; i < CHILDREN; i++) {
+        int status = 0;
+        REQUIRE(waitpid(pids[i], &status, 0) == pids[i]);
+        REQUIRE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    }
+
+    heapstore_config_t cfg = {0};
+    cfg.root_path = root;
+    REQUIRE(heapstore_init(&cfg) == heapstore_SUCCESS);
+    uint32_t ver = 0;
+    REQUIRE(heapstore_migration_get_version(&ver) == heapstore_SUCCESS);
+    REQUIRE(ver == HEAPSTORE_SCHEMA_VERSION_CURRENT);
+    heapstore_shutdown();
+
+    remove_tree(root);
+    printf("PASS test_concurrent_first_init (%d children)\n", CHILDREN);
+    return 0;
+}
+#endif
+
 int main(void)
 {
     int rc = 0;
@@ -304,6 +350,9 @@ int main(void)
     rc |= test_corrupt_variants();
     rc |= test_valid_variants();
     rc |= test_init_fail_closed_on_corrupt("migtest_failclosed");
+#ifndef _WIN32
+    rc |= test_concurrent_first_init("migtest_concurrent");
+#endif
 
     if (rc != 0) {
         printf("test_heapstore_migration: FAILED\n");

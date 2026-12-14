@@ -25,6 +25,7 @@
 #include <unistd.h>
 #else
 #include <io.h>
+#include <process.h>
 #endif
 
 #include "airy_memory.h"
@@ -445,8 +446,17 @@ heapstore_error_t heapstore_migration_set_version(uint32_t version)
     char version_path[heapstore_MAX_PATH_LEN];
     mig_get_version_file_path(version_path, sizeof(version_path));
 
+    /* 多进程同时首启会并发写同一个 .tmp：先完成者将其 rename 走，后到者写进
+     * 的是已脱离目录的 inode，随后的 rename 必报 ENOENT 使 init 失败（285H
+     * 实机 5 个 core daemon 并发首启实证：schema version check FAILED）。
+     * 临时名带 pid 隔离；目标内容恒为同一版本号，重复 rename 幂等。 */
     char tmp_path[heapstore_MAX_PATH_LEN];
-    int printed = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", version_path);
+#ifdef _WIN32
+    long pid = (long)_getpid();
+#else
+    long pid = (long)getpid();
+#endif
+    int printed = snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%ld", version_path, pid);
     if (printed < 0 || (size_t)printed >= sizeof(tmp_path)) {
         return heapstore_ERR_CONFIG_INVALID;
     }
