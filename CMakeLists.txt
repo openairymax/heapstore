@@ -20,6 +20,7 @@ set(heapstore_SOURCES
     src/heapstore_journal_mem.c
     src/heapstore_trace.c
     src/heapstore_log.c
+    src/heapstore_log_query.c
     src/heapstore_memory.c
     src/heapstore_integration.c
     src/heapstore_migration.c
@@ -43,6 +44,7 @@ set(heapstore_HEADERS
     src/private.h
     src/heapstore_core_internal.h
     src/heapstore_registry_internal.h
+    src/heapstore_log_internal.h
     src/heapstore_migration_internal.h
 )
 

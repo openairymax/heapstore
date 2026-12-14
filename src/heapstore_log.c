@@ -3,11 +3,13 @@
 
 /**
  * @file heapstore_log.c
- * @brief AgentRT data partition logging implementation.
+ * @brief AgentRT data partition logging implementation（生命周期、写入、轮转、
+ *        清理与健康检查；路径解析、文件信息与统计查询见 heapstore_log_query.c）。
  */
 
 // @owner: team-B
 #include "heapstore_log.h"
+#include "heapstore_log_internal.h"
 
 /* d6 cleanup: moved to logger.h (authoritative source of AIRY_LOG_* macros and airy_log_* decls).
   * logging_compat.h (IRON-8 shim) is gone; airy_log_* now lives in observability/src/logger.c. */
@@ -24,26 +26,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-/* airy_dirent.h 内置 Windows DIR/opendir/readdir shim（FindFirstFileA），
- * 必须全平台包含：此前 #ifndef _WIN32 守卫把 shim 排除在 MSVC 之外，
- * 导致 opendir/readdir 未声明（C2065，heapstore_log.c L454/L627）。 */
-#include "airy_dirent.h"
-
-#ifdef _WIN32
-#include <sys/stat.h>
-#else
-#include "platform.h"
-
-#include <sys/resource.h>
-#include <sys/stat.h>
-#include <unistd.h>
-#endif
-
-#define heapstore_LOG_MAX_LINE_LEN 4096
-#define heapstore_LOG_BUFFER_SIZE 8192
-#define heapstore_LOG_MAX_SERVICE_LEN 64
-#define heapstore_LOG_MAX_SERVICES 32
-#define heapstore_LOG_MAX_PATH 512
 
 static heapstore_log_level_t s_log_level = HEAPSTORE_LOG_INFO;
 static airy_mtx_t s_log_lock = {0};
@@ -79,7 +61,7 @@ static const char *level_to_string(heapstore_log_level_t level)
     }
 }
 
-static const char *get_log_base_path(void)
+const char *get_log_base_path(void)
 {
     /* Matches heapstore_core's root resolution: AIRY_HEAPSTORE_ROOT ->
      * $AIRY_HOME/data/agentrt/heapstore (platform path system). The old
@@ -340,29 +322,6 @@ void heapstore_log_set_level(heapstore_log_level_t level)
     s_log_level = level;
 }
 
-heapstore_error_t heapstore_log_get_service_path(const char *service, char *buffer,
-                                                 size_t buffer_size)
-{
-    if (!buffer || buffer_size == 0) {
-        AIRY_LOG_ERROR("heapstore_log: invalid buffer parameter");
-        return heapstore_ERR_INVALID_PARAM;
-    }
-
-    const char *base = get_log_base_path();
-    if (service && service[0]) {
-        char safe_service[heapstore_LOG_MAX_SERVICE_LEN];
-        if (heapstore_path_clean(safe_service, service, sizeof(safe_service)) != 0) {
-            AIRY_LOG_WARN("heapstore_log: rejected unsafe service name: %s", service);
-            return heapstore_ERR_INVALID_PARAM;
-        }
-        snprintf(buffer, buffer_size, "%s/services/%s.log", base, safe_service);
-    } else {
-        snprintf(buffer, buffer_size, "%s/kernel/agentrt.log", base);
-    }
-
-    return heapstore_SUCCESS;
-}
-
 heapstore_error_t heapstore_log_rotate(void)
 {
     if (!s_initialized) {
@@ -453,103 +412,6 @@ heapstore_error_t heapstore_log_cleanup(int days_to_keep, uint64_t *freed_bytes,
         heapstore_dir_clean(sub, cutoff_time, freed_bytes, dry_run);
     }
     airy_mtx_unlock(&s_log_lock);
-
-    return heapstore_SUCCESS;
-}
-
-heapstore_error_t heapstore_log_get_file_info(const char *service, heapstore_log_file_info_t *info)
-{
-    if (!info) {
-        AIRY_LOG_ERROR("heapstore_log: invalid info parameter (NULL)");
-        return heapstore_ERR_INVALID_PARAM;
-    }
-
-    __builtin_memset(info, 0, sizeof(*info));
-
-    char filepath[heapstore_LOG_MAX_PATH];
-    const char *base = get_log_base_path();
-
-    if (service && service[0]) {
-        char safe_service[heapstore_LOG_MAX_SERVICE_LEN];
-        if (heapstore_path_clean(safe_service, service, sizeof(safe_service)) != 0) {
-            AIRY_LOG_WARN("heapstore_log: rejected unsafe service name: %s", service);
-            return heapstore_ERR_INVALID_PARAM;
-        }
-        snprintf(filepath, sizeof(filepath), "%s/services/%s.log", base, safe_service);
-    } else {
-        snprintf(filepath, sizeof(filepath), "%s/kernel/agentrt.log", base);
-    }
-
-    AIRY_STRNCPY_TERM(info->path, filepath, sizeof(info->path));
-
-#ifdef _WIN32
-    struct _stat st;
-    if (_stat(filepath, &st) == 0) {
-#else
-    struct stat st;
-    if (stat(filepath, &st) == 0) {
-#endif
-        info->size_bytes = (uint64_t)st.st_size;
-        info->created_at = st.st_ctime;
-        info->modified_at = st.st_mtime;
-    } else {
-        AIRY_LOG_WARN("heapstore_log: failed to get file info: %s", filepath);
-        return heapstore_ERR_FILE_NOT_FOUND;
-    }
-
-    return heapstore_SUCCESS;
-}
-
-heapstore_error_t heapstore_log_get_stats(uint32_t *total_files, uint64_t *total_size_bytes,
-                                          time_t *oldest_timestamp)
-{
-    if (!total_files || !total_size_bytes) {
-        return heapstore_ERR_INVALID_PARAM;
-    }
-
-    *total_files = 0;
-    *total_size_bytes = 0;
-    if (oldest_timestamp)
-        *oldest_timestamp = 0;
-
-    DIR *dir = opendir(get_log_base_path());
-    if (!dir) {
-        return heapstore_SUCCESS;
-    }
-
-    time_t oldest = (oldest_timestamp) ? time(NULL) : 0;
-
-    struct dirent *entry;
-    while ((entry = readdir(dir)) != NULL) {
-#if defined(_WIN32)
-        /* airy_dirent.h 的 Windows shim dirent 无 d_type：仅跳过
-         * "." / ".."（日志目录下均为普通文件）。 */
-        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
-            continue;
-#else
-        if (entry->d_type != DT_REG) {
-            continue;
-        }
-#endif
-
-        char filepath[heapstore_LOG_MAX_PATH];
-        snprintf(filepath, sizeof(filepath), "%s/%s", get_log_base_path(), entry->d_name);
-
-        struct stat st;
-        if (stat(filepath, &st) == 0) {
-            (*total_files)++;
-            *total_size_bytes += (uint64_t)st.st_size;
-            if (oldest_timestamp && st.st_mtime < oldest) {
-                oldest = st.st_mtime;
-            }
-        }
-    }
-
-    closedir(dir);
-
-    if (oldest_timestamp && *total_files > 0) {
-        *oldest_timestamp = oldest;
-    }
 
     return heapstore_SUCCESS;
 }
