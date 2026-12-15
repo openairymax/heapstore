@@ -26,7 +26,8 @@ set(heapstore_SOURCES
     src/heapstore_memory.c
     src/heapstore_integration.c
     src/heapstore_migration.c
-    # 域拆分（2026-08-27）：migration 切出前向域
+    # 域拆分：migration 切出 SQLite 列操作域与前向域
+    src/heapstore_migration_sqlite.c
     src/heapstore_migration_forward.c
     src/utils.c
 )

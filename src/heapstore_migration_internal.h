@@ -117,7 +117,7 @@ heapstore_error_t mig_apply_cols(const mig_col_op_t *ops, size_t op_count,
 
 #ifdef AIRY_HAS_SQLITE3
 
-/* ---- Shared SQLite helpers (heapstore_migration.c) ---- */
+/* ---- Shared SQLite helpers (heapstore_migration_sqlite.c) ---- */
 
 /**
   * @brief Open the registry DB (read-only migration view; NULL on failure)
