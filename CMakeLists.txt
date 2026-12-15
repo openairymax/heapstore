@@ -10,6 +10,7 @@ set(heapstore_SOURCES
     src/heapstore_core_write.c
     src/heapstore_registry.c
     src/heapstore_registry_sqlite.c
+    src/heapstore_registry_backup.c
     src/heapstore_registry_sqlite_agent.c
     src/heapstore_registry_sqlite_skill.c
     src/heapstore_registry_sqlite_session.c
