@@ -19,6 +19,7 @@ set(heapstore_SOURCES
     src/heapstore_journal_sqlite.c
     src/heapstore_journal_mem.c
     src/heapstore_trace.c
+    src/heapstore_trace_query.c
     src/heapstore_log.c
     src/heapstore_log_query.c
     src/heapstore_memory.c
@@ -42,6 +43,7 @@ set(heapstore_HEADERS
     include/heapstore_integration.h
     include/utils.h
     src/private.h
+    src/heapstore_trace_internal.h
     src/heapstore_core_internal.h
     src/heapstore_registry_internal.h
     src/heapstore_log_internal.h
