@@ -254,7 +254,7 @@ static heapstore_error_t trace_pack_spans(size_t count, char **out_buf, size_t *
     return heapstore_SUCCESS;
 }
 
-static heapstore_error_t trace_write_spans_file(const char *filepath, const char *payload,
+static heapstore_error_t trace_save_file(const char *filepath, const char *payload,
                                                 size_t payload_len)
 {
     FILE *fp = fopen(filepath, "w");
@@ -312,7 +312,7 @@ heapstore_error_t heapstore_trace_flush(void)
     snprintf(filepath, sizeof(filepath), "%s/spans/%s", s_trace_path, filename);
 
     /* 落盘失败时不丢 span：先确认写全，再回收已落盘的前缀。 */
-    st = trace_write_spans_file(filepath, payload, payload_len);
+    st = trace_save_file(filepath, payload, payload_len);
     AIRY_FREE(payload);
 
     if (st == heapstore_SUCCESS) {
