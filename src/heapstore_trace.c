@@ -21,6 +21,12 @@
 #include <string.h>
 #include <time.h>
 
+#ifndef _WIN32
+#include <unistd.h>
+#else
+#include <io.h>
+#endif
+
 #include "airy_memory.h"
 
 #define heapstore_TRACE_MAX_PATH 512
@@ -248,6 +254,28 @@ static heapstore_error_t trace_pack_spans(size_t count, char **out_buf, size_t *
     return heapstore_SUCCESS;
 }
 
+static heapstore_error_t trace_write_spans_file(const char *filepath, const char *payload,
+                                                size_t payload_len)
+{
+    FILE *fp = fopen(filepath, "w");
+    if (!fp)
+        return heapstore_ERR_FILE_OPEN_FAILED;
+    size_t written = fwrite(payload, 1, payload_len, fp);
+    int sync_rc = 0;
+#ifndef _WIN32
+    if (fflush(fp) != 0 || fsync(fileno(fp)) != 0)
+        sync_rc = -1;
+#else
+    if (fflush(fp) != 0 || _commit(_fileno(fp)) != 0)
+        sync_rc = -1;
+#endif
+    if (fclose(fp) != 0)
+        sync_rc = -1;
+    if (written != payload_len)
+        sync_rc = -1;
+    return sync_rc == 0 ? heapstore_SUCCESS : heapstore_ERR_FILE_OPERATION_FAILED;
+}
+
 heapstore_error_t heapstore_trace_flush(void)
 {
     if (!g_trace_ready) {
@@ -284,16 +312,7 @@ heapstore_error_t heapstore_trace_flush(void)
     snprintf(filepath, sizeof(filepath), "%s/spans/%s", s_trace_path, filename);
 
     /* 落盘失败时不丢 span：先确认写全，再回收已落盘的前缀。 */
-    st = heapstore_SUCCESS;
-    FILE *fp = fopen(filepath, "w");
-    if (!fp) {
-        st = heapstore_ERR_FILE_OPEN_FAILED;
-    } else {
-        size_t written = fwrite(payload, 1, payload_len, fp);
-        if (fclose(fp) != 0 || written != payload_len) {
-            st = heapstore_ERR_FILE_OPERATION_FAILED;
-        }
-    }
+    st = trace_write_spans_file(filepath, payload, payload_len);
     AIRY_FREE(payload);
 
     if (st == heapstore_SUCCESS) {
