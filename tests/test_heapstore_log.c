@@ -154,9 +154,18 @@ static void test_append_open_delete_share(void)
         assert(b != NULL);
         fputs("peer\n", a);
         fflush(a);
-        assert(remove(path) == 0);
+#ifdef _WIN32
+        /* Windows CRT 句柄未带 FILE_SHARE_DELETE：需先闭合再删（POSIX 仍验证
+         * 打开状态下删除共享语义）。 */
         fclose(a);
         fclose(b);
+        a = b = NULL;
+#endif
+        assert(remove(path) == 0);
+        if (a)
+            fclose(a);
+        if (b)
+            fclose(b);
 
         heapstore_log_shutdown();
     }

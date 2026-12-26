@@ -48,6 +48,10 @@ foreach(test ${TEST_FILES})
             endif()
         endif()
         add_test(NAME ${test} COMMAND ${test})
+        # 各用例独立 heapstore 根：并行 ctest 下共享默认日志目录会互删/互转
+        # agentrt.log（canary 与 Windows 腿曾同批失败），按用例隔离运行态。
+        set_tests_properties(${test} PROPERTIES
+            ENVIRONMENT "AIRY_HEAPSTORE_ROOT=${CMAKE_CURRENT_BINARY_DIR}/test_roots/${test}")
     endif()
 endforeach()
 
